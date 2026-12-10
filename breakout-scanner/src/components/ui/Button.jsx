@@ -11,7 +11,7 @@ export function Button({
   loading = false,
   ...props 
 }) {
-  const baseClasses = "relative flex items-center justify-center font-medium rounded-full transition-all duration-300 focus:outline-none overflow-hidden group";
+  const baseClasses = "relative flex items-center justify-center font-medium rounded-full transition-colors transition-shadow duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090b] overflow-hidden group cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed";
   
   const variants = {
     primary: "bg-white text-black hover:bg-slate-100 shadow-[0_0_20px_rgba(255,255,255,0.1)] hover:shadow-[0_0_40px_rgba(255,255,255,0.2)]",

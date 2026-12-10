@@ -1,91 +1,92 @@
 /**
  * Universal Motion System
- * 
- * Centralized Framer Motion variants and transitions to ensure
- * consistency across the entire application.
+ *
+ * Centralized Framer Motion variants and transitions (compositor-friendly).
  */
 
-// ─── Transitions ───
 export const transitions = {
   spring: {
     type: 'spring',
-    stiffness: 300,
-    damping: 30,
-    mass: 1,
+    stiffness: 320,
+    damping: 28,
+    mass: 0.9,
+  },
+  springGentle: {
+    type: 'spring',
+    stiffness: 220,
+    damping: 26,
   },
   smooth: {
     type: 'tween',
-    ease: [0.16, 1, 0.3, 1], // Custom Apple-like ease
-    duration: 0.8,
+    ease: [0.16, 1, 0.3, 1],
+    duration: 0.65,
   },
   snappy: {
     type: 'tween',
     ease: [0.25, 1, 0.5, 1],
-    duration: 0.4,
-  }
-};
-
-// ─── Variants ───
-
-// Fade up with slight vertical movement (for text, cards, rows)
-export const fadeUp = {
-  hidden: { opacity: 0, y: 20 },
-  visible: { 
-    opacity: 1, 
-    y: 0,
-    transition: transitions.smooth
+    duration: 0.32,
   },
-  exit: { 
-    opacity: 0, 
-    y: -20,
-    transition: transitions.snappy
-  }
 };
 
-// Fade in without movement (for backgrounds, overlays)
+export const fadeUp = {
+  hidden: { opacity: 0, y: 18 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: transitions.smooth,
+  },
+  exit: {
+    opacity: 0,
+    y: -12,
+    transition: transitions.snappy,
+  },
+};
+
 export const fadeIn = {
   hidden: { opacity: 0 },
-  visible: { 
+  visible: {
     opacity: 1,
-    transition: transitions.smooth
+    transition: transitions.smooth,
   },
-  exit: { 
+  exit: {
     opacity: 0,
-    transition: transitions.snappy
-  }
+    transition: transitions.snappy,
+  },
 };
 
-// Stagger children container (wrap around a list of fadeUp elements)
 export const staggerContainer = {
   hidden: { opacity: 0 },
   visible: {
     opacity: 1,
     transition: {
-      staggerChildren: 0.1,
-      delayChildren: 0.1,
-    }
-  }
-};
-
-// Scale up (for modals, badges, important icons)
-export const scaleUp = {
-  hidden: { opacity: 0, scale: 0.95 },
-  visible: { 
-    opacity: 1, 
-    scale: 1,
-    transition: transitions.spring
+      staggerChildren: 0.07,
+      delayChildren: 0.05,
+    },
   },
-  exit: { 
-    opacity: 0, 
-    scale: 0.95,
-    transition: transitions.snappy
-  }
 };
 
-// ─── Helper HOCs or Functions ───
-export const getStaggerDelay = (index, baseDelay = 0.05) => ({
-  transition: {
-    delay: index * baseDelay,
-    ...transitions.smooth
-  }
-});
+export const scaleUp = {
+  hidden: { opacity: 0, scale: 0.94 },
+  visible: {
+    opacity: 1,
+    scale: 1,
+    transition: transitions.spring,
+  },
+  exit: {
+    opacity: 0,
+    scale: 0.94,
+    transition: transitions.snappy,
+  },
+};
+
+export const curveDraw = {
+  hidden: { pathLength: 0, opacity: 0 },
+  visible: {
+    pathLength: 1,
+    opacity: 1,
+    transition: {
+      pathLength: { duration: 1.2, ease: [0.16, 1, 0.3, 1], delay: 0.25 },
+      opacity: { duration: 0.4, delay: 0.2 },
+    },
+  },
+};

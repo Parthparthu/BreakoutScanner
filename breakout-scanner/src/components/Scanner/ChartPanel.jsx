@@ -1,32 +1,35 @@
-import { useEffect, useRef } from 'react'
-import { createChart } from 'lightweight-charts'
-import { AnimatePresence } from 'framer-motion'
-import { Card } from '../ui/Card'
-import { CardSkeleton } from '../ui/Skeleton'
-import { Badge } from '../ui/Badge'
+import { useEffect, useRef } from 'react';
+import { createChart, CandlestickSeries, LineSeries } from 'lightweight-charts';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Card } from '../ui/Card';
+import { CardSkeleton } from '../ui/Skeleton';
+import { Badge } from '../ui/Badge';
+import { transitions } from '../../lib/animations';
 
-export function ChartPanel({ chartData, chartLoading, selectedTicker, results, setSelectedTicker }) {
-  const chartContainerRef = useRef(null)
-  const chartInstanceRef = useRef(null)
+export function ChartPanel({ chartData, chartLoading, selectedTicker, results }) {
+  const chartContainerRef = useRef(null);
+  const chartInstanceRef = useRef(null);
 
   useEffect(() => {
-    if (!chartData?.candles || !chartContainerRef.current) return
+    if (!chartData?.candles?.length || !chartContainerRef.current) return;
 
     if (chartInstanceRef.current) {
-      chartInstanceRef.current.remove()
-      chartInstanceRef.current = null
+      chartInstanceRef.current.remove();
+      chartInstanceRef.current = null;
     }
 
-    const container = chartContainerRef.current
+    const container = chartContainerRef.current;
     const chart = createChart(container, {
+      width: container.clientWidth,
+      height: container.clientHeight || 400,
       layout: {
         background: { type: 'solid', color: 'transparent' },
         textColor: '#94a3b8',
         fontFamily: "'Space Grotesk', system-ui, sans-serif",
       },
       grid: {
-        vertLines: { color: 'rgba(255, 255, 255, 0.05)' },
-        horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
+        vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.04)' },
       },
       crosshair: {
         mode: 1,
@@ -42,122 +45,154 @@ export function ChartPanel({ chartData, chartLoading, selectedTicker, results, s
         },
       },
       timeScale: {
-        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderColor: 'rgba(255, 255, 255, 0.08)',
         timeVisible: true,
       },
       rightPriceScale: {
-        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderColor: 'rgba(255, 255, 255, 0.08)',
       },
-    })
+    });
 
-    const candlestickSeries = chart.addCandlestickSeries({
+    const candlestickSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#10b981',
       downColor: '#ef4444',
       borderVisible: false,
       wickUpColor: '#10b981',
       wickDownColor: '#ef4444',
-    })
+    });
 
     const formattedData = chartData.candles.map(c => ({
-      time: c.time / 1000,
+      time: c.time,
       open: c.open,
       high: c.high,
       low: c.low,
       close: c.close,
-    }))
+    }));
 
-    candlestickSeries.setData(formattedData)
+    candlestickSeries.setData(formattedData);
 
-    if (chartData.consolidation && chartData.consolidation.length > 0) {
-      const startT = chartData.consolidation[0].time / 1000
-      const endT = chartData.consolidation[chartData.consolidation.length - 1].time / 1000
-      const high = Math.max(...chartData.consolidation.map(c => c.high))
-      const low = Math.min(...chartData.consolidation.map(c => c.low))
+    const consolidationWindow = chartData.consolidation?.length
+      ? chartData.consolidation
+      : chartData.candles.slice(-11, -1);
 
-      const rectSeries = chart.addLineSeries({
-        color: 'rgba(56, 189, 248, 0.5)',
+    if (consolidationWindow.length >= 2) {
+      const startT = consolidationWindow[0].time;
+      const endT = chartData.candles[chartData.candles.length - 1].time;
+      const high =
+        typeof chartData.consolidationHigh === 'number'
+          ? chartData.consolidationHigh
+          : Math.max(...consolidationWindow.map(c => Math.max(c.open, c.close)));
+      const low =
+        typeof chartData.consolidationLow === 'number'
+          ? chartData.consolidationLow
+          : Math.min(...consolidationWindow.map(c => Math.min(c.open, c.close)));
+
+      const highLine = chart.addSeries(LineSeries, {
+        color: 'rgba(56, 189, 248, 0.7)',
         lineWidth: 1,
         lineStyle: 2,
         crosshairMarkerVisible: false,
-        lastValueVisible: false,
+        lastValueVisible: true,
         priceLineVisible: false,
-      })
+      });
 
-      rectSeries.setData([
+      highLine.setData([
         { time: startT, value: high },
         { time: endT, value: high },
-      ])
-      
-      const rectSeriesLow = chart.addLineSeries({
-        color: 'rgba(56, 189, 248, 0.5)',
+      ]);
+
+      const lowLine = chart.addSeries(LineSeries, {
+        color: 'rgba(56, 189, 248, 0.7)',
         lineWidth: 1,
         lineStyle: 2,
         crosshairMarkerVisible: false,
-        lastValueVisible: false,
+        lastValueVisible: true,
         priceLineVisible: false,
-      })
+      });
 
-      rectSeriesLow.setData([
+      lowLine.setData([
         { time: startT, value: low },
         { time: endT, value: low },
-      ])
+      ]);
     }
 
-    chart.timeScale().fitContent()
-    chartInstanceRef.current = chart
+    chart.timeScale().fitContent();
+    chartInstanceRef.current = chart;
 
-    const handleResize = () => {
-      if (chartContainerRef.current) {
-        chart.applyOptions({ width: chartContainerRef.current.clientWidth })
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) {
+          chart.applyOptions({ width: entry.contentRect.width });
+        }
       }
-    }
-    window.addEventListener('resize', handleResize)
+    });
+    resizeObserver.observe(container);
 
     return () => {
-      window.removeEventListener('resize', handleResize)
+      resizeObserver.disconnect();
       if (chartInstanceRef.current) {
-        chartInstanceRef.current.remove()
-        chartInstanceRef.current = null
+        chartInstanceRef.current.remove();
+        chartInstanceRef.current = null;
       }
-    }
-  }, [chartData])
+    };
+  }, [chartData]);
 
-  if (!selectedTicker) return null
+  if (!selectedTicker) return null;
 
-  const details = results.find(r => r.ticker === selectedTicker)
+  const details = results.find(r => r.ticker === selectedTicker);
 
   return (
-    <Card animated delay={0.5} tilt={true} className="p-0 overflow-hidden min-h-[500px] flex flex-col relative">
-      <div className="p-6 border-b border-white/5 flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-white font-space">
-            {selectedTicker.replace('.NS', '')}
-          </h2>
-          {details && (
-            <p className="text-sm text-slate-400 mt-1">
-              Breakout: <span className="text-emerald-400 font-bold">+{parseFloat(details.breakoutPct).toFixed(2)}%</span> · 
-              Vol: <span className="text-violet-400 font-bold">{parseFloat(details.relativeVolume).toFixed(1)}x</span>
-            </p>
-          )}
+    <motion.div
+      initial={{ opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 12 }}
+      transition={transitions.smooth}
+    >
+      <Card className="p-0 overflow-hidden min-h-[500px] flex flex-col relative">
+        <div className="p-6 border-b border-white/5 flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-white font-space">
+              {selectedTicker.replace('.NS', '')}
+            </h2>
+            {details && (
+              <p className="text-sm text-slate-400 mt-1 tabular-nums">
+                Breakout: <span className="text-emerald-400 font-bold">+{parseFloat(details.breakoutPct).toFixed(2)}%</span> ·
+                Vol: <span className="text-violet-400 font-bold">{parseFloat(details.relativeVolume).toFixed(1)}x</span>
+              </p>
+            )}
+          </div>
+          <Badge variant="info">4H Chart</Badge>
         </div>
-        <Badge variant="info">4H Chart</Badge>
-      </div>
-      
-      <div className="flex-1 relative p-4">
-        <AnimatePresence mode="wait">
-          {chartLoading ? (
-            <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#09090b]/80 backdrop-blur-sm">
-              <CardSkeleton />
-            </div>
-          ) : chartData?.candles?.length ? (
-            <div ref={chartContainerRef} className="w-full h-[400px]" />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center text-slate-500">
-              No chart data available.
-            </div>
-          )}
-        </AnimatePresence>
-      </div>
-    </Card>
-  )
+
+        <div className="flex-1 relative p-4">
+          <AnimatePresence mode="wait">
+            {chartLoading ? (
+              <motion.div
+                key="loading"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="w-full h-[400px] flex items-center justify-center"
+              >
+                <CardSkeleton />
+              </motion.div>
+            ) : chartData?.candles?.length ? (
+              <motion.div
+                key={selectedTicker}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.35 }}
+                ref={chartContainerRef}
+                className="w-full h-[400px]"
+              />
+            ) : (
+              <div className="w-full h-[400px] flex items-center justify-center text-slate-400">
+                {chartData?.error || 'No chart data available.'}
+              </div>
+            )}
+          </AnimatePresence>
+        </div>
+      </Card>
+    </motion.div>
+  );
 }

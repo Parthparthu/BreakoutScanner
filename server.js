@@ -3,10 +3,21 @@ import cors from 'cors';
 import yahooFinance from 'yahoo-finance2';
 import TICKERS from './tickers.js';
 
+yahooFinance.suppressNotices(['yahooSurvey']);
+
+const YF_FETCH_OPTIONS = {
+  fetchOptions: {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    },
+  },
+};
+
+const UNIQUE_TICKERS = [...new Set(TICKERS)];
+
 const app = express();
 app.use(cors());
 app.use(express.json());
-
 
 // ─── In-memory cache (15-min TTL) ───
 const cache = new Map();
@@ -24,47 +35,75 @@ function setCache(key, data) {
 
 // ─── Scan progress state ───
 let scanProgress = { current: 0, total: 0, phase: 'idle', running: false };
+
 // ─── Small delay helper ───
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
-// ─── Resolve just the ticker suffix (.NS) ───
-// Nifty 500 tickers are all available on NSE
-async function resolveTickerSuffix(base) {
-  return base + '.NS';
+function isRateLimitError(e) {
+  const msg = e?.message || '';
+  return e?.code === 429 || msg.includes('Too Many') || msg.includes('429');
 }
 
-// ─── Fetch quoteSummary with retry ───
-async function fetchQuoteSummary(ticker) {
-  const cacheKey = `summary:${ticker}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+// ─── Resolve ticker suffix (.NS) ───
+function resolveTickerSuffix(base) {
+  const clean = String(base).trim().toUpperCase();
+  return clean.endsWith('.NS') || clean.endsWith('.BO') ? clean : `${clean}.NS`;
+}
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const q = await yahooFinance.quoteSummary(ticker, { modules: ['summaryDetail'] });
-      if (q && q.summaryDetail) {
-        setCache(cacheKey, q.summaryDetail);
-        return q.summaryDetail;
-      }
-      return null;
-    } catch (e) {
-      if (e.message && e.message.includes('Too Many')) {
-        await delay(2000 * Math.pow(2, attempt)); // 2s, 4s, 8s
-      } else {
-        break; // Other errors, don't retry
-      }
+// ─── Batch fetch marketCap via yahooFinance.quote ───
+async function fetchMarketCaps(tickers) {
+  const mcMap = new Map();
+  const uncached = [];
+
+  for (const ticker of tickers) {
+    const cached = getCached(`mc:${ticker}`);
+    if (cached !== null) {
+      if (cached > 0) mcMap.set(ticker, cached);
+    } else {
+      uncached.push(ticker);
     }
   }
-  return null;
+
+  for (let i = 0; i < uncached.length; i += 50) {
+    const batch = uncached.slice(i, i + 50);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const quotes = await yahooFinance.quote(batch, {}, YF_FETCH_OPTIONS);
+        const found = new Set();
+        for (const q of quotes) {
+          if (q?.symbol) {
+            found.add(q.symbol);
+            const mc = q.marketCap || 0;
+            setCache(`mc:${q.symbol}`, mc);
+            if (mc > 0) mcMap.set(q.symbol, mc);
+          }
+        }
+        for (const sym of batch) {
+          if (!found.has(sym)) setCache(`mc:${sym}`, 0);
+        }
+        break;
+      } catch (e) {
+        if (isRateLimitError(e)) {
+          await delay(2000 * Math.pow(2, attempt));
+        } else {
+          console.error('Batch quote error:', e.message);
+          break;
+        }
+      }
+    }
+    if (i + 50 < uncached.length) await delay(200);
+  }
+
+  return mcMap;
 }
 
 // ─── Convert range string to period1 Date ───
 function rangeToPeriod1(range) {
   const now = new Date();
   const match = range.match(/^(\d+)(d|mo|y)$/);
-  if (!match) return new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000); // default 90 days
+  if (!match) return new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
   const [, num, unit] = match;
-  const n = parseInt(num);
+  const n = parseInt(num, 10);
   switch (unit) {
     case 'd': return new Date(now.getTime() - n * 24 * 60 * 60 * 1000);
     case 'mo': { const d = new Date(now); d.setMonth(d.getMonth() - n); return d; }
@@ -80,39 +119,62 @@ async function fetchChart(ticker, interval, range) {
   if (cached) return cached;
 
   const period1 = rangeToPeriod1(range);
-  
+
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const result = await yahooFinance.chart(ticker, {
-        period1,
-        interval,
-      });
-      if (result && result.quotes && result.quotes.length > 0) {
+      const result = await yahooFinance.chart(
+        ticker,
+        { period1, interval },
+        YF_FETCH_OPTIONS
+      );
+      if (result?.quotes?.length > 0) {
         setCache(cacheKey, result.quotes);
         return result.quotes;
       }
       return null;
     } catch (e) {
-      if (e.message && e.message.includes('Too Many')) {
-        await delay(2000 * Math.pow(2, attempt)); // 2s, 4s, 8s
+      if (isRateLimitError(e)) {
+        await delay(2000 * Math.pow(2, attempt));
       } else {
-        break; // Other errors, don't retry
+        break;
       }
     }
   }
   return null;
 }
 
-// ─── Aggregate 1h candles → 4h candles (continuous grouping) ───
+// ─── Aggregate 1h candles → 4h candles (aligned to latest candle) ───
 function aggregateTo4h(hourlyCandles) {
-  // Filter out candles with null/undefined OHLCV
-  const valid = hourlyCandles.filter(
-    c => c.open != null && c.high != null && c.low != null && c.close != null && c.volume != null
-  );
+  // Filter out incomplete OHLCV bars and synthetic 0-volume flat closing-auction ticks
+  const valid = hourlyCandles
+    .filter(
+      c =>
+        c.date != null &&
+        c.open != null &&
+        c.high != null &&
+        c.low != null &&
+        c.close != null &&
+        c.volume != null &&
+        !(c.volume === 0 && c.open === c.high && c.high === c.low && c.low === c.close)
+    )
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
+  // Deduplicate identical timestamps
+  const deduped = [];
+  let lastTs = -1;
+  for (const c of valid) {
+    const ts = Math.floor(new Date(c.date).getTime() / 1000);
+    if (ts > lastTs) {
+      deduped.push(c);
+      lastTs = ts;
+    }
+  }
+
+  // Start offset ensures every 4h bar is a full 4-hour group AND includes the most recent hour
+  const startOffset = deduped.length % 4;
   const result = [];
-  for (let i = 0; i + 3 < valid.length; i += 4) {
-    const group = valid.slice(i, i + 4);
+  for (let i = startOffset; i + 3 < deduped.length; i += 4) {
+    const group = deduped.slice(i, i + 4);
     result.push({
       time: Math.floor(new Date(group[0].date).getTime() / 1000),
       open: group[0].open,
@@ -143,20 +205,22 @@ function runChecks(candles4h, dailyQuotes, marketCap) {
   // ── Check 1: Consolidation range ≤ 12% ──
   const consolidationHigh = Math.max(...prior10.map(c => Math.max(c.open, c.close)));
   const consolidationLow = Math.min(...prior10.map(c => Math.min(c.open, c.close)));
+  if (consolidationLow <= 0) return null;
   const rangePct = ((consolidationHigh - consolidationLow) / consolidationLow) * 100;
-  if (rangePct > 100) return null;
+  if (rangePct > 12) return null;
 
   // ── Check 2: Breakout above range (close ≥ consolidationHigh * 1.01) ──
-  if (current.close < consolidationHigh * 0.5) return null;
+  if (current.close < consolidationHigh * 1.01) return null;
 
-  // ── Check 3: Breakout body size ≥ 1.5% ──
-  const breakoutSizePct = (Math.abs(current.close - current.open) / current.open) * 100;
-  if (breakoutSizePct < 0) return null;
+  // ── Check 3: Bullish breakout body size ≥ 1.5% ──
+  if (current.open <= 0 || current.close <= current.open) return null;
+  const breakoutSizePct = ((current.close - current.open) / current.open) * 100;
+  if (breakoutSizePct < 1.5) return null;
 
   // ── Check 4: Relative volume ≥ 1.5x avg of prior 10 ──
   const avgVolume = prior10.reduce((s, c) => s + c.volume, 0) / prior10.length;
   const relativeVolume = avgVolume > 0 ? current.volume / avgVolume : 0;
-  if (relativeVolume < 0) return null;
+  if (relativeVolume < 1.5) return null;
 
   // ── Daily data checks ──
   const dailyCloses = dailyQuotes
@@ -169,10 +233,10 @@ function runChecks(candles4h, dailyQuotes, marketCap) {
   // ── Check 5: Avg last 20 daily volumes ≥ 500,000 ──
   if (dailyVolumes.length < 20) return null;
   const avgDailyVol = dailyVolumes.slice(-20).reduce((s, v) => s + v, 0) / 20;
-  if (avgDailyVol < 0) return null;
+  if (avgDailyVol < 500000) return null;
 
   // ── Check 6: Market cap ≥ 50,000,000 ──
-  if (!marketCap || marketCap < 0) return null;
+  if (!marketCap || marketCap < 50000000) return null;
 
   // ── Check 7: Close within 10% of 20-day or 50-day high ──
   const last20Closes = dailyCloses.slice(-20);
@@ -183,13 +247,13 @@ function runChecks(candles4h, dailyQuotes, marketCap) {
   const pctFrom20dHigh = high20d ? ((high20d - current.close) / high20d) * 100 : 999;
   const pctFrom50dHigh = high50d ? ((high50d - current.close) / high50d) * 100 : 999;
 
-  if (pctFrom20dHigh > 100 && pctFrom50dHigh > 100) return null;
+  if (pctFrom20dHigh > 10 && pctFrom50dHigh > 10) return null;
 
   // ── Check 8: Close above 20-day SMA and 50-day SMA ──
   const sma20 = computeSMA(dailyCloses, 20);
   const sma50 = computeSMA(dailyCloses, 50);
   if (sma20 === null || sma50 === null) return null;
-  // if (current.close <= sma20 || current.close <= sma50) return null;
+  if (current.close <= sma20 || current.close <= sma50) return null;
 
   // All checks passed!
   const breakoutPct = ((current.close - consolidationHigh) / consolidationHigh) * 100;
@@ -219,11 +283,16 @@ async function processBatch(items, batchSize, delayMs, processFn) {
     const batchResults = await Promise.allSettled(batch.map(processFn));
     results.push(...batchResults);
     if (i + batchSize < items.length) {
-      await new Promise(r => setTimeout(r, delayMs));
+      await delay(delayMs);
     }
   }
   return results;
 }
+
+// ─── Health check ───
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', tickers: UNIQUE_TICKERS.length });
+});
 
 // ─── POST /api/scan ───
 app.post('/api/scan', async (req, res) => {
@@ -231,35 +300,44 @@ app.post('/api/scan', async (req, res) => {
     return res.status(409).json({ error: 'Scan already in progress' });
   }
 
-  scanProgress = { current: 0, total: TICKERS.length, phase: 'pre-filter', running: true };
+  scanProgress = { current: 0, total: UNIQUE_TICKERS.length, phase: 'pre-filter', running: true };
 
   try {
     // ── Phase 1: Pre-filter (market cap + daily liquidity) ──
+    const fullTickers = UNIQUE_TICKERS.map(resolveTickerSuffix);
+    const mcMap = await fetchMarketCaps(fullTickers);
+
     const preFiltered = [];
 
-    await processBatch(TICKERS, 8, 400, async (base) => {
+    await processBatch(UNIQUE_TICKERS, 10, 200, async (base) => {
       try {
-        const fullTicker = await resolveTickerSuffix(base);
-        if (!fullTicker) { scanProgress.current++; return; }
+        const ticker = resolveTickerSuffix(base);
+        const marketCap = mcMap.get(ticker);
 
-        const summaryDetail = await fetchQuoteSummary(fullTicker);
-        if (!summaryDetail) { scanProgress.current++; return; }
-        
-        const marketCap = summaryDetail.marketCap;
-        const ticker = fullTicker; // For compatibility with the rest of the code
+        // Check 6: Market cap ≥ 50,000,000
+        if (!marketCap || marketCap < 50000000) {
+          scanProgress.current++;
+          return;
+        }
 
-        // Check 6: Market cap
-        if (!marketCap || marketCap < 0) { scanProgress.current++; return; }
-
-        // Fetch daily data for Check 5
+        // Fetch daily data for Check 5, 7, 8
         const dailyQuotes = await fetchChart(ticker, '1d', '6mo');
-        if (!dailyQuotes || dailyQuotes.length < 20) { scanProgress.current++; return; }
+        if (!dailyQuotes || dailyQuotes.length < 50) {
+          scanProgress.current++;
+          return;
+        }
 
         const dailyVolumes = dailyQuotes.filter(q => q.volume != null).map(q => q.volume);
-        if (dailyVolumes.length < 20) { scanProgress.current++; return; }
+        if (dailyVolumes.length < 20) {
+          scanProgress.current++;
+          return;
+        }
 
         const avgDailyVol = dailyVolumes.slice(-20).reduce((s, v) => s + v, 0) / 20;
-        if (avgDailyVol < 0) { scanProgress.current++; return; }
+        if (avgDailyVol < 500000) {
+          scanProgress.current++;
+          return;
+        }
 
         preFiltered.push({ base, ticker, marketCap, dailyQuotes });
         scanProgress.current++;
@@ -269,7 +347,7 @@ app.post('/api/scan', async (req, res) => {
       }
     });
 
-    console.log(`Pre-filter passed: ${preFiltered.length} / ${TICKERS.length}`);
+    console.log(`Pre-filter passed: ${preFiltered.length} / ${UNIQUE_TICKERS.length}`);
 
     // ── Phase 2: Full analysis (1h → 4h + checks 1-4, 7-8) ──
     scanProgress.phase = 'analysis';
@@ -278,16 +356,20 @@ app.post('/api/scan', async (req, res) => {
 
     const results = [];
 
-    await processBatch(preFiltered, 5, 500, async ({ base, ticker, marketCap, dailyQuotes }) => {
+    await processBatch(preFiltered, 8, 250, async ({ base, ticker, marketCap, dailyQuotes }) => {
       try {
-        // Fetch 1h data and aggregate to 4h
         const hourlyQuotes = await fetchChart(ticker, '1h', '3mo');
-        if (!hourlyQuotes || hourlyQuotes.length < 44) { scanProgress.current++; return; }
+        if (!hourlyQuotes || hourlyQuotes.length < 44) {
+          scanProgress.current++;
+          return;
+        }
 
         const candles4h = aggregateTo4h(hourlyQuotes);
-        if (candles4h.length < 11) { scanProgress.current++; return; }
+        if (candles4h.length < 11) {
+          scanProgress.current++;
+          return;
+        }
 
-        // Run all 8 checks
         const checkResult = runChecks(candles4h, dailyQuotes, marketCap);
         if (checkResult) {
           results.push({ ticker: base, tickerFull: ticker, ...checkResult });
@@ -304,7 +386,7 @@ app.post('/api/scan', async (req, res) => {
     const top50 = results.slice(0, 50);
 
     scanProgress = { current: 0, total: 0, phase: 'idle', running: false };
-    res.json({ results: top50, timestamp: new Date().toISOString() });
+    res.json({ results: top50, scanned: UNIQUE_TICKERS.length, timestamp: new Date().toISOString() });
   } catch (error) {
     scanProgress = { current: 0, total: 0, phase: 'idle', running: false };
     console.error('Scan error:', error);
@@ -323,11 +405,7 @@ app.post('/api/chart', async (req, res) => {
   if (!ticker) return res.status(400).json({ error: 'Ticker required' });
 
   try {
-    // Resolve ticker suffix
-    const fullTicker = await resolveTickerSuffix(ticker);
-    if (!fullTicker) return res.status(404).json({ error: 'Ticker not found' });
-
-    // Fetch 1h data and aggregate to 4h
+    const fullTicker = resolveTickerSuffix(ticker);
     const hourlyQuotes = await fetchChart(fullTicker, '1h', '3mo');
     if (!hourlyQuotes || hourlyQuotes.length < 4) {
       return res.status(404).json({ error: 'Insufficient data' });
@@ -338,18 +416,20 @@ app.post('/api/chart', async (req, res) => {
       return res.status(404).json({ error: 'Insufficient 4h candles' });
     }
 
-    // Compute consolidation range from the last 11 candles (10 prior + 1 current)
+    // Consolidation range from the 10 candles prior to the latest candle
     const prior10 = candles4h.slice(-11, -1);
     const consolidationHigh = Math.max(...prior10.map(c => Math.max(c.open, c.close)));
     const consolidationLow = Math.min(...prior10.map(c => Math.min(c.open, c.close)));
 
     // Return last ~60 candles for charting
     const chartCandles = candles4h.slice(-60);
-    const breakoutIndex = chartCandles.length - 1; // last candle is the breakout
+    const breakoutIndex = chartCandles.length - 1;
+    const consolidation = chartCandles.slice(-11, -1);
 
     res.json({
       ticker,
       candles: chartCandles,
+      consolidation,
       consolidationHigh: Math.round(consolidationHigh * 100) / 100,
       consolidationLow: Math.round(consolidationLow * 100) / 100,
       breakoutIndex,
@@ -361,8 +441,8 @@ app.post('/api/chart', async (req, res) => {
 });
 
 // ─── Start server ───
-const PORT = 3001;
+const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {
   console.log(`\n  🚀 Breakout Scanner backend running on http://localhost:${PORT}`);
-  console.log(`  📊 ${TICKERS.length} tickers loaded\n`);
+  console.log(`  📊 ${UNIQUE_TICKERS.length} unique tickers loaded\n`);
 });

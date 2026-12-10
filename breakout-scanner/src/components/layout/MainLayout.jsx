@@ -1,52 +1,53 @@
-import { Suspense, lazy } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { ReactLenis } from 'lenis/react';
 
-const Scene = lazy(() => import('../canvas/Scene'));
-
-export function MainLayout({ children, appReady, loading, hasScanned }) {
+export function MainLayout({ children, appReady }) {
   return (
-    <ReactLenis root>
-      {/* 3D WebGL Background — lazy loaded */}
-      <Suspense fallback={null}>
-        <Scene loading={loading} hasScanned={hasScanned} />
-      </Suspense>
+    <MotionConfig reducedMotion="user">
+      <ReactLenis root>
+        {/* Clean, calm ambient background — no distracting 3D */}
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 -z-10 pointer-events-none bg-[#080a0f] overflow-hidden"
+        >
+          <div className="ambient-orb-top" />
+          <div className="ambient-orb-side" />
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.03)_0%,transparent_55%)]" />
+        </div>
 
-      {/* Global Noise Texture Overlay */}
-      <div className="noise" />
+        <AnimatePresence>
+          {appReady && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              className="relative min-h-screen flex flex-col z-10 selection:bg-emerald-500/30"
+            >
+              {children}
 
-      <AnimatePresence>
-        {appReady && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 1, ease: [0.16, 1, 0.3, 1] }}
-            className="relative min-h-screen flex flex-col z-10 selection:bg-emerald-500/30"
-          >
-            {children}
-            
-            {/* ═══ GLOBAL FOOTER ═══ */}
-            <footer className="border-t border-white/5 mt-auto bg-black/30 backdrop-blur-xl">
-              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
-                <p className="text-xs text-slate-500 font-space">
-                  For educational and research purposes only. Not financial advice.
-                </p>
-                <div className="flex items-center gap-6">
-                  <span className="text-xs text-slate-500 font-space">
-                    Data via Yahoo Finance
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)] animate-pulse" />
+              {/* ═══ GLOBAL CURVED FOOTER ═══ */}
+              <footer className="mt-auto px-4 sm:px-6 lg:px-8 pb-6 pt-4">
+                <div className="max-w-7xl mx-auto rounded-full glass-card px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <p className="text-xs text-slate-400 font-space text-center sm:text-left">
+                    For educational and research purposes only. Not financial advice.
+                  </p>
+                  <div className="flex items-center gap-5">
                     <span className="text-xs text-slate-400 font-space">
-                      System Online
+                      Data via Yahoo Finance
                     </span>
+                    <div className="flex items-center gap-2 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-3 py-1">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)] animate-pulse" />
+                      <span className="text-xs text-emerald-300 font-space">
+                        System Online
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </footer>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </ReactLenis>
+              </footer>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </ReactLenis>
+    </MotionConfig>
   );
 }

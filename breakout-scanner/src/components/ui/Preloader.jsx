@@ -1,71 +1,68 @@
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 
 export function Preloader({ onComplete }) {
-  const [loading, setLoading] = useState(true)
-  const [counter, setCounter] = useState(0)
+  const [loading, setLoading] = useState(true);
+  const [counter, setCounter] = useState(0);
 
   useEffect(() => {
     const interval = setInterval(() => {
       setCounter(prev => {
         if (prev >= 100) {
-          clearInterval(interval)
+          clearInterval(interval);
           setTimeout(() => {
-            setLoading(false)
-            onComplete?.()
-          }, 400)
-          return 100
+            setLoading(false);
+            onComplete?.();
+          }, 220);
+          return 100;
         }
-        return prev + Math.floor(Math.random() * 15) + 5
-      })
-    }, 80)
-    return () => clearInterval(interval)
-  }, [onComplete])
+        return Math.min(100, prev + Math.floor(Math.random() * 20) + 14);
+      });
+    }, 55);
+    return () => clearInterval(interval);
+  }, [onComplete]);
 
   return (
     <AnimatePresence>
       {loading && (
         <motion.div
           initial={{ opacity: 1 }}
-          exit={{ opacity: 0, scale: 1.05 }}
-          transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
-          className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[#09090b]"
+          exit={{ opacity: 0, scale: 1.02 }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[#080a0f]"
         >
-          {/* Animated Background Gradient */}
-          <div className="absolute inset-0 aurora-glow opacity-50" />
-          
-          {/* Logo */}
           <motion.div
-            initial={{ scale: 0.5, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 flex flex-col items-center gap-8"
+            initial={{ scale: 0.9, opacity: 0, y: 10 }}
+            animate={{ scale: 1, opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-10 flex flex-col items-center gap-6"
           >
-            <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white text-4xl font-bold shadow-[0_0_60px_rgba(16,185,129,0.4)]">
+            <div className="w-16 h-16 rounded-[22px] bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white text-3xl font-bold font-space shadow-[0_0_40px_rgba(16,185,129,0.35)]">
               B
             </div>
-            
+
             <div className="text-center">
-              <h1 className="text-3xl font-bold text-white tracking-tight font-space">Breakout Scanner</h1>
-              <p className="text-sm text-slate-400 mt-2">Initializing market intelligence…</p>
+              <h1 className="text-2xl font-bold text-white tracking-tight font-space">
+                Breakout Scanner
+              </h1>
+              <p className="text-sm text-slate-400 mt-1.5">Initializing market intelligence…</p>
             </div>
-            
-            {/* Progress bar */}
-            <div className="w-48 h-1 bg-white/10 rounded-full overflow-hidden">
+
+            <div className="w-48 h-1.5 bg-white/10 rounded-full overflow-hidden">
               <motion.div
-                className="h-full bg-gradient-to-r from-emerald-400 to-teal-400 rounded-full"
+                className="h-full bg-gradient-to-r from-emerald-400 via-teal-400 to-sky-400 rounded-full"
                 initial={{ width: 0 }}
-                animate={{ width: `${Math.min(counter, 100)}%` }}
-                transition={{ ease: 'easeOut', duration: 0.3 }}
+                animate={{ width: `${counter}%` }}
+                transition={{ ease: 'easeOut', duration: 0.2 }}
               />
             </div>
-            
-            <span className="text-xs text-slate-500 font-space tabular-nums">
-              {Math.min(counter, 100)}%
+
+            <span className="text-xs text-slate-400 font-space tabular-nums">
+              {counter}%
             </span>
           </motion.div>
         </motion.div>
       )}
     </AnimatePresence>
-  )
+  );
 }

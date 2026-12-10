@@ -6,6 +6,7 @@ export function useScanner() {
   const [progress, setProgress] = useState({ current: 0, total: 0, phase: 'idle' });
   const [lastScanned, setLastScanned] = useState(null);
   const [hasScanned, setHasScanned] = useState(false);
+  const [scanError, setScanError] = useState(null);
   const [selectedTicker, setSelectedTicker] = useState('');
   const [chartData, setChartData] = useState(null);
   const [chartLoading, setChartLoading] = useState(false);
@@ -16,15 +17,22 @@ export function useScanner() {
     if (loading) return;
     setLoading(true);
     setHasScanned(true);
+    setScanError(null);
+    setSelectedTicker('');
+    setChartData(null);
     setProgress({ current: 0, total: 0, phase: 'starting' });
 
     pollRef.current = setInterval(async () => {
       try {
         const res = await fetch('/api/scan/progress');
-        const data = await res.json();
-        setProgress(data);
-      } catch (_) { /* ignore */ }
-    }, 2000);
+        if (res.ok) {
+          const data = await res.json();
+          setProgress(data);
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    }, 1500);
 
     try {
       const res = await fetch('/api/scan', {
@@ -33,8 +41,10 @@ export function useScanner() {
         body: JSON.stringify({ market: 'india' }),
       });
       const data = await res.json();
-      if (data.error) {
-        console.error('Scan error:', data.error);
+      if (!res.ok || data.error) {
+        const message = data?.error || `Scan failed (${res.status})`;
+        console.error('Scan error:', message);
+        setScanError(message);
         setResults([]);
       } else {
         setResults(data.results || []);
@@ -48,6 +58,7 @@ export function useScanner() {
       }
     } catch (err) {
       console.error('Scan failed:', err);
+      setScanError('Unable to reach scanner backend. Ensure the API server is running on port 3001.');
       setResults([]);
     } finally {
       if (pollRef.current) clearInterval(pollRef.current);
@@ -73,9 +84,14 @@ export function useScanner() {
           body: JSON.stringify({ ticker: selectedTicker }),
         });
         const data = await res.json();
-        if (!cancelled) setChartData(data);
+        if (!cancelled) {
+          setChartData(res.ok ? data : { error: data?.error || 'Failed to load chart data.' });
+        }
       } catch (err) {
         console.error('Chart fetch failed:', err);
+        if (!cancelled) {
+          setChartData({ error: 'Failed to load chart data.' });
+        }
       } finally {
         if (!cancelled) setChartLoading(false);
       }
@@ -91,6 +107,7 @@ export function useScanner() {
     progress,
     lastScanned,
     hasScanned,
+    scanError,
     selectedTicker,
     setSelectedTicker,
     chartData,
